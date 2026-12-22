@@ -333,6 +333,7 @@ export class Matcher {
 
 
   async adminApi(request, url) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
     const sql = this.state.storage.sql;
     this.ensureTables();
     let body = {};
