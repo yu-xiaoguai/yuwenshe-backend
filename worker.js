@@ -14,6 +14,10 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
+    if (url.pathname.startsWith("/holes")) {
+      const id = env.MATCHER.idFromName("global");
+      return env.MATCHER.get(id).fetch(request);
+    }
     if (url.pathname === "/health") {
       return Response.json({ ok: true, service: "yuwenshe-match" });
     }
@@ -30,6 +34,8 @@ export class Matcher {
   }
 
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
@@ -103,5 +109,97 @@ export class Matcher {
   onClose(ws) {
     this.waiting = this.waiting.filter((w) => w.ws !== ws);
     this.endRoom(ws, "对方已离开本次陪伴");
+  }
+
+  corsHeaders() {
+    return {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+    };
+  }
+
+  json(obj, status = 200) {
+    return new Response(JSON.stringify(obj), {
+      status,
+      headers: { "Content-Type": "application/json", ...this.corsHeaders() },
+    });
+  }
+
+  ensureTables() {
+    const sql = this.state.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS holes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT, tag TEXT, text TEXT, hugs INTEGER DEFAULT 0, created INTEGER
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS hole_replies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      hole_id INTEGER, author TEXT, text TEXT, created INTEGER
+    )`);
+  }
+
+  timeLabel(ts) {
+    const diff = Date.now() - ts;
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return "刚刚";
+    if (min < 60) return min + " 分钟前";
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + " 小时前";
+    return Math.floor(hr / 24) + " 天前";
+  }
+
+  async holesApi(request, url) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { headers: this.corsHeaders() });
+    }
+    this.ensureTables();
+    const sql = this.state.storage.sql;
+    const parts = url.pathname.split("/").filter(Boolean); // ["holes", id?, action?]
+
+    if (request.method === "GET" && parts.length === 1) {
+      const rows = [...sql.exec("SELECT * FROM holes ORDER BY id DESC LIMIT 100")];
+      const holes = rows.map((r) => {
+        const replies = [...sql.exec(
+          "SELECT author, text, created FROM hole_replies WHERE hole_id = ? ORDER BY id ASC LIMIT 50", r.id
+        )].map((x) => ({ author: x.author, text: x.text, time: this.timeLabel(x.created) }));
+        return { id: r.id, code: r.code, tag: r.tag, text: r.text, hugs: r.hugs, time: this.timeLabel(r.created), replies };
+      });
+      return this.json({ holes });
+    }
+
+    if (request.method === "POST" && parts.length === 1) {
+      const body = await request.json().catch(() => ({}));
+      const text = String(body.text || "").trim().slice(0, 500);
+      if (!text) return this.json({ error: "empty" }, 400);
+      const code = String(body.code || "YW0000").slice(0, 12);
+      const tag = ["tired", "quiet", "wronged", "sleepless"].includes(body.tag) ? body.tag : "tired";
+      const cur = sql.exec(
+        "INSERT INTO holes (code, tag, text, hugs, created) VALUES (?, ?, ?, 0, ?)",
+        code, tag, text, Date.now()
+      );
+      return this.json({ id: Number(cur.lastRowId) });
+    }
+
+    if (request.method === "POST" && parts.length === 3 && parts[2] === "hug") {
+      const body = await request.json().catch(() => ({}));
+      const delta = body.delta === -1 ? -1 : 1;
+      sql.exec("UPDATE holes SET hugs = MAX(0, hugs + ?) WHERE id = ?", delta, Number(parts[1]));
+      const row = [...sql.exec("SELECT hugs FROM holes WHERE id = ?", Number(parts[1]))][0];
+      return this.json({ hugs: row ? row.hugs : 0 });
+    }
+
+    if (request.method === "POST" && parts.length === 3 && parts[2] === "reply") {
+      const body = await request.json().catch(() => ({}));
+      const text = String(body.text || "").trim().slice(0, 200);
+      if (!text) return this.json({ error: "empty" }, 400);
+      const author = String(body.author || "匿名同伴").slice(0, 16);
+      sql.exec(
+        "INSERT INTO hole_replies (hole_id, author, text, created) VALUES (?, ?, ?, ?)",
+        Number(parts[1]), author, text, Date.now()
+      );
+      return this.json({ ok: true });
+    }
+
+    return this.json({ error: "not found" }, 404);
   }
 }
