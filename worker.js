@@ -67,15 +67,16 @@ export class Matcher {
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "join") {
       const nick = String(msg.nick || "匿名").slice(0, 16);
+        const avatar = String(msg.avatar || "").slice(0, 4);
       const role = msg.role === "volunteer" ? "volunteer" : "seeker";
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
       // 规则（主人定）：只能志愿者匹配用户，倾诉者之间不互配，志愿者之间不互配
       let idx = this.waiting.findIndex((w) => w.role !== role);
       if (idx >= 0) {
         const other = this.waiting.splice(idx, 1)[0];
-        this.startRoom(other, { ws, nick, role });
+        this.startRoom(other, { ws, nick, role, avatar });
       } else {
-        this.waiting.push({ ws, nick, role, joinedAt: Date.now() });
+        this.waiting.push({ ws, nick, role, avatar, joinedAt: Date.now() });
         this.send(ws, { type: "waiting", queue: this.waiting.length });
       }
     } else if (msg.type === "chat") {
@@ -105,8 +106,8 @@ export class Matcher {
     this.rooms.set(roomId, { a, b, timer });
     this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role });
     this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role });
-    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, endsAt });
-    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, endsAt });
+    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", endsAt });
+    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", endsAt });
   }
 
   endRoom(ws, reason) {
