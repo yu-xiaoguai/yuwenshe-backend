@@ -1,3 +1,4 @@
+import { connect } from "cloudflare:sockets";
 // 余温社真人匹配后端：Cloudflare Workers + Durable Objects
 // 隐私设计：不收集身份信息，昵称由前端传入；聊天消息只转发不落库；
 // 会话结束（45分钟或任一方离开）房间即销毁。
@@ -222,6 +223,9 @@ export class Matcher {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account TEXT UNIQUE, nick TEXT, salt TEXT, pass_hash TEXT, created INTEGER
     )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS verify_codes (
+      account TEXT PRIMARY KEY, code TEXT, expires INTEGER, sent_at INTEGER
+    )`);
     // YW001 预留给小乖（站长志愿者），不可登录
     const existing = [...sql.exec("SELECT id FROM users WHERE id = 1")];
     if (existing.length === 0) {
@@ -239,10 +243,34 @@ export class Matcher {
     const account = String(body.account || "").trim();
     const password = String(body.password || "");
 
+    if (url.pathname === "/auth/send-code" && request.method === "POST") {
+      const isQQ = /^[1-9][0-9]{4,10}$/.test(account);
+      if (!isQQ) return this.json({ error: "目前只支持QQ号注册，验证码将发到QQ邮箱" }, 400);
+      const dup = [...sql.exec("SELECT id FROM users WHERE account = ?", account)];
+      if (dup.length) return this.json({ error: "这个账号已注册，请直接登录" }, 409);
+      const prev = [...sql.exec("SELECT sent_at FROM verify_codes WHERE account = ?", account)];
+      if (prev.length && Date.now() - prev[0].sent_at < 60000) {
+        return this.json({ error: "发送太频繁，请1分钟后再试" }, 429);
+      }
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      sql.exec("INSERT OR REPLACE INTO verify_codes (account, code, expires, sent_at) VALUES (?, ?, ?, ?)",
+        account, code, Date.now() + 5 * 60000, Date.now());
+      try {
+        await this.sendMailQQ(account + "@qq.com", code);
+      } catch (e) {
+        return this.json({ error: "验证码发送失败：" + (e.message || e) }, 500);
+      }
+      return this.json({ ok: true });
+    }
+
     if (url.pathname === "/auth/register" && request.method === "POST") {
       const isQQ = /^[1-9][0-9]{4,10}$/.test(account);
-      const isPhone = /^1[3-9][0-9]{9}$/.test(account);
-      if (!isQQ && !isPhone) return this.json({ error: "请输入正确的QQ号或手机号" }, 400);
+      if (!isQQ) return this.json({ error: "目前只支持QQ号注册" }, 400);
+      const vc = [...sql.exec("SELECT code, expires FROM verify_codes WHERE account = ?", account)];
+      if (!vc.length || vc[0].code !== String(body.verifyCode || "") || vc[0].expires < Date.now()) {
+        return this.json({ error: "验证码不对或已过期" }, 400);
+      }
+      sql.exec("DELETE FROM verify_codes WHERE account = ?", account);
       if (password.length < 6) return this.json({ error: "密码至少6位" }, 400);
       const nick = String(body.nick || "匿名").trim().slice(0, 16) || "匿名";
       const dup = [...sql.exec("SELECT id FROM users WHERE account = ?", account)];
@@ -293,5 +321,62 @@ export class Matcher {
     }
 
     return this.json({ error: "not found" }, 404);
+  }
+
+  async sendMailQQ(to, code) {
+    const user = this.env.SMTP_USER;
+    const pass = this.env.SMTP_PASS;
+    if (!user || !pass) throw new Error("发信未配置");
+    const socket = connect({ hostname: "smtp.qq.com", port: 465 }, { secureTransport: "on" });
+    const writer = socket.writable.getWriter();
+    const reader = socket.readable.getReader();
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    let buf = "";
+    async function readReply() {
+      while (true) {
+        const lines = buf.split("\r\n");
+        for (let i = 0; i < lines.length - 1; i++) {
+          if (/^\d{3} /.test(lines[i])) {
+            const line = lines[i];
+            buf = lines.slice(i + 1).join("\r\n");
+            return line;
+          }
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error("SMTP连接中断");
+        buf += dec.decode(value);
+      }
+    }
+    async function cmd(c, expect) {
+      if (c) await writer.write(enc.encode(c + "\r\n"));
+      const r = await readReply();
+      if (expect && !r.startsWith(expect)) throw new Error("SMTP错误: " + r);
+      return r;
+    }
+    const b64 = (str) => btoa(unescape(encodeURIComponent(str)));
+    await cmd(null, "220");
+    await cmd("EHLO yuwenshe", "250");
+    await cmd("AUTH LOGIN", "334");
+    await cmd(b64(user), "334");
+    await cmd(b64(pass), "235");
+    await cmd("MAIL FROM:<" + user + ">", "250");
+    await cmd("RCPT TO:<" + to + ">", "250");
+    await cmd("DATA", "354");
+    const subject = "=?UTF-8?B?" + b64("余温社注册验证码") + "?=";
+    const body = b64("你好，这里是余温社。\r\n\r\n你的注册验证码是：" + code + "（5分钟内有效）\r\n\r\n如果不是你本人操作，请忽略这封邮件。");
+    await cmd([
+      "From: =?UTF-8?B?" + b64("余温社") + "?= <" + user + ">",
+      "To: <" + to + ">",
+      "Subject: " + subject,
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      body,
+      ".",
+    ].join("\r\n"), "250");
+    await cmd("QUIT", "221").catch(() => {});
+    await socket.close().catch(() => {});
   }
 }
