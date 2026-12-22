@@ -518,6 +518,11 @@ export class Matcher {
       const rows = [...sql.exec("SELECT id, nick, created, banned FROM users WHERE account NOT LIKE 'reserved%' ORDER BY id ASC LIMIT 200")];
       return this.json({ users: rows.map(r => ({ code: "YW" + String(r.id).padStart(3, "0"), nick: r.nick || "", banned: !!r.banned, time: this.timeLabel(r.created) })) });
     }
+    if (url.pathname === "/admin/unblock") {
+      sql.exec(`CREATE TABLE IF NOT EXISTS blocks (code TEXT, peer TEXT, created INTEGER, PRIMARY KEY(code, peer))`);
+      sql.exec("DELETE FROM blocks WHERE (code = ? AND peer = ?) OR (code = ? AND peer = ?)", String(body.a||""), String(body.b||""), String(body.b||""), String(body.a||""));
+      return this.json({ ok: true });
+    }
     if (url.pathname === "/admin/reports") {
       try {
         const rows = [...sql.exec("SELECT code, peer, reason, created, peer_code, evidence FROM reports ORDER BY id DESC LIMIT 50")];
