@@ -425,7 +425,8 @@ export class Matcher {
       const code = String(url.searchParams.get("code") || "").slice(0, 12);
       this.ensureTables();
       let holes = [], rating = null;
-      try { holes = [...sql.exec("SELECT text, hugs, created FROM holes WHERE code = ? ORDER BY id DESC LIMIT 10", code)]
+      const aliases = code === "YW001" ? ["YW001", "YW0001"] : code === "YW002" ? ["YW002", "YW7165"] : [code];
+      try { holes = [...sql.exec("SELECT text, hugs, created FROM holes WHERE code IN (" + aliases.map(() => "?").join(",") + ") ORDER BY id DESC LIMIT 10", ...aliases)]
         .map(x => ({ text: x.text, hugs: x.hugs, time: this.timeLabel(x.created) })); } catch(e) {}
       try { const r = [...sql.exec("SELECT AVG(stars) AS avg, COUNT(*) AS cnt FROM ratings WHERE vol_code = ?", code)][0];
         if (r && r.cnt) rating = { avg: Math.round(r.avg * 10) / 10, count: r.cnt,
