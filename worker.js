@@ -86,6 +86,22 @@ export class Matcher {
           if (br && br.banned) { this.send(ws, { type: "ended", reason: "该账号已被封禁，如有疑问请联系管理员。" }); return; }
         }
       } catch(e) {}
+      // 断线重连：同编号在宽限期内回来，接回原房间
+      if (code) {
+        for (const [roomId, room] of this.rooms) {
+          const side = room.a.code === code ? 'a' : room.b.code === code ? 'b' : null;
+          if (side && room[side].disconnected) {
+            clearTimeout(room.graceTimer);
+            const me = room[side], peer = room[side === 'a' ? 'b' : 'a'];
+            me.ws = ws; me.disconnected = false;
+            this.peerOf.set(ws, { roomId, peer: peer.ws, nick: me.nick, role: me.role });
+            const pi = this.peerOf.get(peer.ws); if (pi) pi.peer = ws;
+            this.send(ws, { type: "matched", resumed: true, peerNick: peer.nick, peerRole: peer.role, peerAvatar: peer.avatar || "", peerTags: peer.tags || [], peerCode: peer.code || "", peerReason: peer.reason || "", endsAt: room.endsAt });
+            this.send(peer.ws, { type: "peerBack" });
+            return;
+          }
+        }
+      }
       // 规则（主人定）：只能志愿者匹配用户；标签相似度高者优先，无相似则先来后到
       let bestIdx = -1, bestScore = -1;
       let blockedSet = new Set();
@@ -140,7 +156,7 @@ export class Matcher {
       this.peerOf.delete(a.ws);
       this.peerOf.delete(b.ws);
     }, SESSION_MS);
-    this.rooms.set(roomId, { a, b, timer });
+    this.rooms.set(roomId, { a, b, timer, endsAt });
     this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role });
     this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role });
     this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], peerCode: b.code || "", peerReason: b.reason || "", endsAt });
@@ -160,9 +176,19 @@ export class Matcher {
   onClose(ws) {
     this.waiting = this.waiting.filter((w) => w.ws !== ws);
     const info = this.peerOf.get(ws);
-    this.endRoom(ws, info && info.role === "seeker"
-      ? "来访者先离开啦，辛苦你啦，先休息一下。"
-      : "对方先离开啦，愿你今晚能睡个好觉。");
+    if (!info) return;
+    const room = this.rooms.get(info.roomId);
+    if (!room) { this.peerOf.delete(ws); return; }
+    const side = room.a.ws === ws ? 'a' : 'b';
+    room[side].disconnected = true;
+    this.peerOf.delete(ws);
+    this.send(info.peer, { type: "peerAway" });
+    room.graceTimer = setTimeout(() => {
+      this.send(info.peer, { type: "ended", reason: info.role === "seeker" ? "来访者先离开啦，辛苦你啦，先休息一下。" : "对方先离开啦，愿你今晚能睡个好觉。" });
+      clearTimeout(room.timer);
+      this.rooms.delete(info.roomId);
+      this.peerOf.delete(info.peer);
+    }, 5 * 60 * 1000);
   }
 
   corsHeaders() {
