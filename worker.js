@@ -230,10 +230,15 @@ export class Matcher {
     const diff = Date.now() - ts;
     const min = Math.floor(diff / 60000);
     if (min < 1) return "刚刚";
-    if (min < 60) return min + " 分钟前";
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return hr + " 小时前";
-    return Math.floor(hr / 24) + " 天前";
+    if (min < 60) return min + "分钟前";
+    const d = new Date(ts + 8 * 3600000);
+    const now = new Date(Date.now() + 8 * 3600000);
+    const hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
+    const sameDay = d.getUTCFullYear() === now.getUTCFullYear() && d.getUTCMonth() === now.getUTCMonth() && d.getUTCDate() === now.getUTCDate();
+    if (sameDay) return "今天 " + hh + ":" + mm;
+    const yest = new Date(now.getTime() - 86400000);
+    if (d.getUTCFullYear() === yest.getUTCFullYear() && d.getUTCMonth() === yest.getUTCMonth() && d.getUTCDate() === yest.getUTCDate()) return "昨天 " + hh + ":" + mm;
+    return (d.getUTCMonth() + 1) + "月" + d.getUTCDate() + "日 " + hh + ":" + mm;
   }
 
   async holesApi(request, url) {
