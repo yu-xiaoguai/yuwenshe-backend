@@ -102,7 +102,11 @@ export class Matcher {
       this.send(info.peer, { type: "chat", text, from: info.nick, at: Date.now() });
     } else if (msg.type === "leave") {
       const r = String(msg.reason || "").slice(0, 60);
-      this.endRoom(ws, r ? "对方先离开啦：" + r + "。愿你今晚能睡个好觉。" : "对方先离开啦，愿你今晚能睡个好觉。");
+      const info = this.peerOf.get(ws);
+      const peerIsVol = info && info.role === "seeker";
+      this.endRoom(ws, peerIsVol
+        ? (r ? "对方先离开啦：" + r + "。愿你今晚能睡个好觉。" : "对方先离开啦，愿你今晚能睡个好觉。")
+        : (r ? "来访者先离开啦：" + r + "。辛苦你啦，先休息一下。" : "来访者先离开啦，辛苦你啦，先休息一下。"));
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
     } else if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
@@ -138,7 +142,10 @@ export class Matcher {
 
   onClose(ws) {
     this.waiting = this.waiting.filter((w) => w.ws !== ws);
-    this.endRoom(ws, "对方先离开啦，愿你今晚能睡个好觉。");
+    const info = this.peerOf.get(ws);
+    this.endRoom(ws, info && info.role === "seeker"
+      ? "对方先离开啦，愿你今晚能睡个好觉。"
+      : "来访者先离开啦，辛苦你啦，先休息一下。");
   }
 
   corsHeaders() {
