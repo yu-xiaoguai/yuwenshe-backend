@@ -73,6 +73,7 @@ export class Matcher {
         const avatar = String(msg.avatar || "").slice(0, 24);
       const role = msg.role === "volunteer" ? "volunteer" : "seeker";
       const code = String(msg.code || "").slice(0, 12);
+      const reason = String(msg.reason || "").slice(0, 160);
       const tags = Array.isArray(msg.tags) ? msg.tags.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       const want = Array.isArray(msg.want) ? msg.want.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
@@ -88,9 +89,9 @@ export class Matcher {
       });
       if (bestIdx >= 0) {
         const other = this.waiting.splice(bestIdx, 1)[0];
-        this.startRoom(other, { ws, nick, role, avatar, tags, code });
+        this.startRoom(other, { ws, nick, role, avatar, tags, code, reason });
       } else {
-        this.waiting.push({ ws, nick, role, avatar, tags, want, code, joinedAt: Date.now() });
+        this.waiting.push({ ws, nick, role, avatar, tags, want, code, reason, joinedAt: Date.now() });
         this.send(ws, { type: "waiting", queue: this.waiting.length });
       }
     } else if (msg.type === "chat") {
@@ -120,8 +121,8 @@ export class Matcher {
     this.rooms.set(roomId, { a, b, timer });
     this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role });
     this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role });
-    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], peerCode: b.code || "", endsAt });
-    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], peerCode: a.code || "", endsAt });
+    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], peerCode: b.code || "", peerReason: b.reason || "", endsAt });
+    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], peerCode: a.code || "", peerReason: a.reason || "", endsAt });
   }
 
   endRoom(ws, reason) {
