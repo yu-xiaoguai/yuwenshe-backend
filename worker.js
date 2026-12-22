@@ -18,7 +18,12 @@ export default {
     if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth")) {
       const id = env.MATCHER.idFromName("global");
       try {
-        const doReq = new Request("https://do" + url.pathname + url.search, request);
+        const headers = new Headers(request.headers);
+        if (env.SMTP_USER) headers.set("x-smtp-user", env.SMTP_USER);
+        if (env.SMTP_PASS) headers.set("x-smtp-pass", env.SMTP_PASS);
+        const doReq = new Request("https://do" + url.pathname + url.search, {
+          method: request.method, headers, body: request.body,
+        });
         return await env.MATCHER.get(id).fetch(doReq);
       } catch (e) {
         return Response.json({ error: String(e && e.message || e) }, { status: 500, headers: { "Access-Control-Allow-Origin": "*" } });
@@ -257,7 +262,7 @@ export class Matcher {
       sql.exec("INSERT OR REPLACE INTO verify_codes (account, code, expires, sent_at) VALUES (?, ?, ?, ?)",
         account, code, Date.now() + 5 * 60000, Date.now());
       try {
-        await this.sendMailQQ(account + "@qq.com", code);
+        await this.sendMailQQ(account + "@qq.com", code, request);
       } catch (e) {
         return this.json({ error: "验证码发送失败：" + (e.message || e) }, 500);
       }
@@ -324,9 +329,9 @@ export class Matcher {
     return this.json({ error: "not found" }, 404);
   }
 
-  async sendMailQQ(to, code) {
-    const user = this.env.SMTP_USER;
-    const pass = this.env.SMTP_PASS;
+  async sendMailQQ(to, code, request) {
+    const user = (this.env && this.env.SMTP_USER) || (request && request.headers.get("x-smtp-user"));
+    const pass = (this.env && this.env.SMTP_PASS) || (request && request.headers.get("x-smtp-pass"));
     if (!user || !pass) throw new Error("发信未配置");
     const socket = connect({ hostname: "smtp.qq.com", port: 465 }, { secureTransport: "on" });
     const writer = socket.writable.getWriter();
