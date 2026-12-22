@@ -15,7 +15,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile") {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile" || url.pathname === "/feedback") {
       const id = env.MATCHER.idFromName("global");
       try {
         const headers = new Headers(request.headers);
@@ -49,6 +49,7 @@ export class Matcher {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
     if (url.pathname === "/report") return this.reportApi(request, url);
+    if (url.pathname === "/feedback") return this.feedbackApi(request, url);
     if (url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile") return this.rateApi(request, url);
     if (url.pathname.startsWith("/admin")) return this.adminApi(request, url);
     if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
@@ -549,7 +550,22 @@ export class Matcher {
     return this.json({ error: "not found" }, 404);
   }
 
-  async sendMailQQ(to, code, request) {
+  async feedbackApi(request, url) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
+    if (request.method !== "POST") return this.json({ error: "method" }, 405);
+    let body = {}; try { body = await request.json(); } catch(e) {}
+    const text = String(body.text || "").trim().slice(0, 1000);
+    if (!text) return this.json({ error: "反馈内容不能为空" }, 400);
+    const sql = this.state.storage.sql; this.ensureTables();
+    sql.exec(`CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, nick TEXT, text TEXT, created INTEGER)`);
+    sql.exec("INSERT INTO feedback (code, nick, text, created) VALUES (?, ?, ?, ?)", String(body.code||"").slice(0,12), String(body.nick||"").slice(0,16), text, Date.now());
+    try {
+      const to = (this.env && this.env.SMTP_USER) || request.headers.get("x-smtp-user");
+      if (to) await this.sendMailQQ(to, null, request, "余温社用户反馈", "来自：" + (body.nick||"匿名") + " " + (body.code||"") + "\r\n\r\n" + text);
+    } catch(e) {}
+    return this.json({ ok: true });
+  }
+  async sendMailQQ(to, code, request, subjectText, bodyText) {
     const user = (this.env && this.env.SMTP_USER) || (request && request.headers.get("x-smtp-user"));
     const pass = (this.env && this.env.SMTP_PASS) || (request && request.headers.get("x-smtp-pass"));
     if (!user || !pass) throw new Error("发信未配置");
@@ -589,8 +605,8 @@ export class Matcher {
     await cmd("MAIL FROM:<" + user + ">", "250");
     await cmd("RCPT TO:<" + to + ">", "250");
     await cmd("DATA", "354");
-    const subject = "=?UTF-8?B?" + b64("余温社注册验证码") + "?=";
-    const body = b64("你好，这里是余温社。\r\n\r\n你的注册验证码是：" + code + "（5分钟内有效）\r\n\r\n如果不是你本人操作，请忽略这封邮件。");
+    const subject = "=?UTF-8?B?" + b64(subjectText || "余温社注册验证码") + "?=";
+    const body = b64(bodyText || ("你好，这里是余温社。\r\n\r\n你的注册验证码是：" + code + "（5分钟内有效）\r\n\r\n如果不是你本人操作，请忽略这封邮件。"));
     await cmd([
       "From: =?UTF-8?B?" + b64("余温社") + "?= <" + user + ">",
       "To: <" + to + ">",
