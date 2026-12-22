@@ -511,6 +511,11 @@ export class Matcher {
         holes: c("SELECT COUNT(*) AS c FROM holes"), replies: c("SELECT COUNT(*) AS c FROM hole_replies"),
         waiting: this.waiting.length, chatting: this.rooms ? this.rooms.size * 2 : 0, reports: (() => { try { return c("SELECT COUNT(*) AS c FROM reports"); } catch(e) { return 0; } })() });
     }
+    if (url.pathname === "/admin/users") {
+      try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
+      const rows = [...sql.exec("SELECT id, nick, created, banned FROM users WHERE account NOT LIKE 'reserved%' ORDER BY id ASC LIMIT 200")];
+      return this.json({ users: rows.map(r => ({ code: "YW" + String(r.id).padStart(3, "0"), nick: r.nick || "", banned: !!r.banned, time: this.timeLabel(r.created) })) });
+    }
     if (url.pathname === "/admin/reports") {
       try {
         const rows = [...sql.exec("SELECT code, peer, reason, created, peer_code, evidence FROM reports ORDER BY id DESC LIMIT 50")];
