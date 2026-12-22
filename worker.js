@@ -14,7 +14,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes")) {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth")) {
       const id = env.MATCHER.idFromName("global");
       try {
         const doReq = new Request("https://do" + url.pathname + url.search, request);
@@ -41,6 +41,7 @@ export class Matcher {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
+    if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
@@ -204,6 +205,64 @@ export class Matcher {
         Number(parts[1]), author, text, Date.now()
       );
       return this.json({ ok: true });
+    }
+
+    return this.json({ error: "not found" }, 404);
+  }
+
+  async hashPass(salt, password) {
+    const data = new TextEncoder().encode(salt + ":" + password);
+    const buf = await crypto.subtle.digest("SHA-256", data);
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  ensureUsers() {
+    const sql = this.state.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account TEXT UNIQUE, nick TEXT, salt TEXT, pass_hash TEXT, created INTEGER
+    )`);
+    // YW001 预留给小乖（站长志愿者），不可登录
+    const existing = [...sql.exec("SELECT id FROM users WHERE id = 1")];
+    if (existing.length === 0) {
+      sql.exec("INSERT INTO users (id, account, nick, salt, pass_hash, created) VALUES (1, 'xiaoguai', '小乖', 'reserved', 'reserved', ?)", Date.now());
+    }
+  }
+
+  codeOf(id) { return "YW" + String(id).padStart(3, "0"); }
+
+  async authApi(request, url) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
+    this.ensureUsers();
+    const sql = this.state.storage.sql;
+    const body = await request.json().catch(() => ({}));
+    const account = String(body.account || "").trim();
+    const password = String(body.password || "");
+
+    if (url.pathname === "/auth/register" && request.method === "POST") {
+      const isQQ = /^[1-9][0-9]{4,10}$/.test(account);
+      const isPhone = /^1[3-9][0-9]{9}$/.test(account);
+      if (!isQQ && !isPhone) return this.json({ error: "请输入正确的QQ号或手机号" }, 400);
+      if (password.length < 6) return this.json({ error: "密码至少6位" }, 400);
+      const nick = String(body.nick || "匿名").trim().slice(0, 16) || "匿名";
+      const dup = [...sql.exec("SELECT id FROM users WHERE account = ?", account)];
+      if (dup.length) return this.json({ error: "这个账号已注册，请直接登录" }, 409);
+      const salt = crypto.randomUUID();
+      const hash = await this.hashPass(salt, password);
+      sql.exec("INSERT INTO users (account, nick, salt, pass_hash, created) VALUES (?, ?, ?, ?, ?)",
+        account, nick, salt, hash, Date.now());
+      const row = [...sql.exec("SELECT last_insert_rowid() AS id")][0];
+      const id = Number(row.id);
+      return this.json({ code: this.codeOf(id), nick });
+    }
+
+    if (url.pathname === "/auth/login" && request.method === "POST") {
+      const rows = [...sql.exec("SELECT * FROM users WHERE account = ?", account)];
+      if (!rows.length) return this.json({ error: "账号不存在，请先注册" }, 404);
+      const u = rows[0];
+      const hash = await this.hashPass(u.salt, password);
+      if (hash !== u.pass_hash) return this.json({ error: "密码不对" }, 401);
+      return this.json({ code: this.codeOf(u.id), nick: u.nick });
     }
 
     return this.json({ error: "not found" }, 404);
