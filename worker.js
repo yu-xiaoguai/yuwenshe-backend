@@ -461,7 +461,7 @@ export class Matcher {
       const c = (q) => Number([...sql.exec(q)][0].c);
       return this.json({ users: c("SELECT COUNT(*) AS c FROM users WHERE account NOT LIKE 'reserved%'"),
         holes: c("SELECT COUNT(*) AS c FROM holes"), replies: c("SELECT COUNT(*) AS c FROM hole_replies"),
-        waiting: this.waiting.length, reports: (() => { try { return c("SELECT COUNT(*) AS c FROM reports"); } catch(e) { return 0; } })() });
+        waiting: this.waiting.length, chatting: this.rooms ? this.rooms.size * 2 : 0, reports: (() => { try { return c("SELECT COUNT(*) AS c FROM reports"); } catch(e) { return 0; } })() });
     }
     if (url.pathname === "/admin/reports") {
       try {
