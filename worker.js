@@ -16,7 +16,11 @@ export default {
     }
     if (url.pathname.startsWith("/holes")) {
       const id = env.MATCHER.idFromName("global");
-      return env.MATCHER.get(id).fetch(request);
+      try {
+        return await env.MATCHER.get(id).fetch(request);
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e) }, { status: 500, headers: { "Access-Control-Allow-Origin": "*" } });
+      }
     }
     if (url.pathname === "/health") {
       return Response.json({ ok: true, service: "yuwenshe-match" });
@@ -177,7 +181,8 @@ export class Matcher {
         "INSERT INTO holes (code, tag, text, hugs, created) VALUES (?, ?, ?, 0, ?)",
         code, tag, text, Date.now()
       );
-      return this.json({ id: Number(cur.lastRowId) });
+      const row = [...sql.exec("SELECT last_insert_rowid() AS id")][0];
+      return this.json({ id: row ? Number(row.id) : null });
     }
 
     if (request.method === "POST" && parts.length === 3 && parts[2] === "hug") {
