@@ -17,7 +17,8 @@ export default {
     if (url.pathname.startsWith("/holes")) {
       const id = env.MATCHER.idFromName("global");
       try {
-        return await env.MATCHER.get(id).fetch(request);
+        const doReq = new Request("https://do" + url.pathname + url.search, request);
+        return await env.MATCHER.get(id).fetch(doReq);
       } catch (e) {
         return Response.json({ error: String(e && e.message || e) }, { status: 500, headers: { "Access-Control-Allow-Origin": "*" } });
       }
