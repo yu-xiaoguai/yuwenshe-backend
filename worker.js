@@ -82,8 +82,9 @@ export class Matcher {
         const mm = code.match(/^YW0*(\d+)$/);
         if (mm) {
           try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
-          const br = [...sql.exec("SELECT banned FROM users WHERE id = ?", Number(mm[1]))][0];
-          if (br && br.banned) { this.send(ws, { type: "ended", reason: "该账号已被封禁，如有疑问请联系管理员。" }); return; }
+          try { sql.exec("ALTER TABLE users ADD COLUMN banned_until INTEGER DEFAULT 0"); } catch(e) {}
+          const br = [...sql.exec("SELECT banned, banned_until FROM users WHERE id = ?", Number(mm[1]))][0];
+          if (br && br.banned && (!br.banned_until || br.banned_until > Date.now())) { this.send(ws, { type: "ended", reason: "该账号已被封禁，如有疑问请联系管理员。" }); return; }
         }
       } catch(e) {}
       // 断线重连：同编号在宽限期内回来，接回原房间
@@ -394,8 +395,9 @@ export class Matcher {
       const hash = await this.hashPass(u.salt, password);
       if (hash !== u.pass_hash) return this.json({ error: "密码不对" }, 401);
       try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
-      const bannedRow = [...sql.exec("SELECT banned FROM users WHERE id = ?", u.id)][0];
-      if (bannedRow && bannedRow.banned) return this.json({ error: "该账号已被封禁，如有疑问请联系管理员" }, 403);
+      try { sql.exec("ALTER TABLE users ADD COLUMN banned_until INTEGER DEFAULT 0"); } catch(e) {}
+      const bannedRow = [...sql.exec("SELECT banned, banned_until FROM users WHERE id = ?", u.id)][0];
+      if (bannedRow && bannedRow.banned && (!bannedRow.banned_until || bannedRow.banned_until > Date.now())) return this.json({ error: "该账号已被封禁，如有疑问请联系管理员" }, 403);
       return this.json({ code: this.codeOf(u.id), nick: u.nick });
     }
 
@@ -524,10 +526,13 @@ export class Matcher {
     }
     if (url.pathname === "/admin/ban" || url.pathname === "/admin/unban") {
       try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
+      try { sql.exec("ALTER TABLE users ADD COLUMN banned_until INTEGER DEFAULT 0"); } catch(e) {}
       const target = String(body.target || "").toUpperCase().match(/^YW0*(\d+)$/);
       if (!target) return this.json({ error: "编号不对" }, 400);
       if (Number(target[1]) <= 2) return this.json({ error: "创始人账号不能封" }, 400);
-      sql.exec("UPDATE users SET banned = ? WHERE id = ?", url.pathname === "/admin/ban" ? 1 : 0, Number(target[1]));
+      const days = Number(body.days || 0);
+      const until = url.pathname === "/admin/ban" ? (days > 0 ? Date.now() + days * 86400000 : 0) : 0;
+      sql.exec("UPDATE users SET banned = ?, banned_until = ? WHERE id = ?", url.pathname === "/admin/ban" ? 1 : 0, until, Number(target[1]));
       return this.json({ ok: true, target: body.target, banned: url.pathname === "/admin/ban" });
     }
     const dm = url.pathname.match(/^\/admin\/hole\/(\d+)\/delete$/);
