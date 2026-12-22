@@ -253,7 +253,7 @@ export class Matcher {
       const isQQ = /^[1-9][0-9]{4,10}$/.test(account);
       if (!isQQ) return this.json({ error: "目前只支持QQ号注册，验证码将发到QQ邮箱" }, 400);
       const dup = [...sql.exec("SELECT id FROM users WHERE account = ?", account)];
-      if (dup.length && account !== "1193857904") return this.json({ error: "这个账号已注册，请直接登录" }, 409);
+      if (dup.length) return this.json({ error: "这个账号已注册，请直接登录" }, 409);
       const prev = [...sql.exec("SELECT sent_at FROM verify_codes WHERE account = ?", account)];
       if (prev.length && Date.now() - prev[0].sent_at < 60000) {
         return this.json({ error: "发送太频繁，请1分钟后再试" }, 429);
