@@ -276,6 +276,22 @@ export class Matcher {
       return this.json({ code: this.codeOf(u.id), nick: u.nick });
     }
 
+    if (url.pathname === "/auth/change-password" && request.method === "POST") {
+      const m = String(body.code || "").toUpperCase().match(/^YW0*(\d+)$/);
+      if (!m) return this.json({ error: "编号不对" }, 400);
+      const rows = [...sql.exec("SELECT * FROM users WHERE id = ?", Number(m[1]))];
+      if (!rows.length) return this.json({ error: "编号不存在" }, 404);
+      const u = rows[0];
+      const oldHash = await this.hashPass(u.salt, String(body.oldPassword || ""));
+      if (oldHash !== u.pass_hash) return this.json({ error: "原密码不对" }, 401);
+      const newPassword = String(body.newPassword || "");
+      if (newPassword.length < 6) return this.json({ error: "新密码至少6位" }, 400);
+      const salt = crypto.randomUUID();
+      const hash = await this.hashPass(salt, newPassword);
+      sql.exec("UPDATE users SET salt = ?, pass_hash = ? WHERE id = ?", salt, hash, u.id);
+      return this.json({ ok: true, code: this.codeOf(u.id) });
+    }
+
     return this.json({ error: "not found" }, 404);
   }
 }
