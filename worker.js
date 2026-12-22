@@ -167,6 +167,8 @@ export class Matcher {
       "ALTER TABLE holes ADD COLUMN nick TEXT",
       "ALTER TABLE hole_replies ADD COLUMN code TEXT",
       "ALTER TABLE hole_replies ADD COLUMN avatar TEXT",
+      "ALTER TABLE holes ADD COLUMN vol INTEGER DEFAULT 0",
+      "ALTER TABLE hole_replies ADD COLUMN vol INTEGER DEFAULT 0",
     ]) { try { sql.exec(stmt); } catch (e) {} }
   }
 
@@ -192,9 +194,9 @@ export class Matcher {
       const rows = [...sql.exec("SELECT * FROM holes ORDER BY id DESC LIMIT 100")];
       const holes = rows.map((r) => {
         const replies = [...sql.exec(
-          "SELECT author, text, created, code, avatar FROM hole_replies WHERE hole_id = ? ORDER BY id ASC LIMIT 50", r.id
+          "SELECT author, text, created, code, avatar, vol FROM hole_replies WHERE hole_id = ? ORDER BY id ASC LIMIT 50", r.id
         )].map((x) => ({ author: x.author, text: x.text, time: this.timeLabel(x.created) }));
-        return { id: r.id, code: r.code, nick: r.nick || "", avatar: r.avatar || "", tag: r.tag, text: r.text, hugs: r.hugs, time: this.timeLabel(r.created), replies };
+        return { id: r.id, code: r.code, nick: r.nick || "", avatar: r.avatar || "", vol: r.vol || 0, tag: r.tag, text: r.text, hugs: r.hugs, time: this.timeLabel(r.created), replies };
       });
       return this.json({ holes });
     }
@@ -208,8 +210,8 @@ export class Matcher {
       const avatar = String(body.avatar || "").slice(0, 24);
       const nick = String(body.nick || "").slice(0, 16);
       const cur = sql.exec(
-        "INSERT INTO holes (code, tag, text, hugs, created, avatar, nick) VALUES (?, ?, ?, 0, ?, ?, ?)",
-        code, tag, text, Date.now(), avatar, nick
+        "INSERT INTO holes (code, tag, text, hugs, created, avatar, nick, vol) VALUES (?, ?, ?, 0, ?, ?, ?, ?)",
+        code, tag, text, Date.now(), avatar, nick, body.vol ? 1 : 0
       );
       const row = [...sql.exec("SELECT last_insert_rowid() AS id")][0];
       return this.json({ id: row ? Number(row.id) : null });
@@ -229,9 +231,9 @@ export class Matcher {
       if (!text) return this.json({ error: "empty" }, 400);
       const author = String(body.author || "匿名同伴").slice(0, 16);
       sql.exec(
-        "INSERT INTO hole_replies (hole_id, author, text, created, code, avatar) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO hole_replies (hole_id, author, text, created, code, avatar, vol) VALUES (?, ?, ?, ?, ?, ?, ?)",
         Number(parts[1]), author, text, Date.now(),
-        String(body.code || "").slice(0, 12), String(body.avatar || "").slice(0, 24)
+        String(body.code || "").slice(0, 12), String(body.avatar || "").slice(0, 24), body.vol ? 1 : 0
       );
       return this.json({ ok: true });
     }
