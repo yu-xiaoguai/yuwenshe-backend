@@ -15,7 +15,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report") {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers") {
       const id = env.MATCHER.idFromName("global");
       try {
         const headers = new Headers(request.headers);
@@ -49,6 +49,7 @@ export class Matcher {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
     if (url.pathname === "/report") return this.reportApi(request, url);
+    if (url.pathname === "/rate" || url.pathname === "/volunteers") return this.rateApi(request, url);
     if (url.pathname.startsWith("/admin")) return this.adminApi(request, url);
     if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
     const pair = new WebSocketPair();
@@ -71,6 +72,7 @@ export class Matcher {
       const nick = String(msg.nick || "匿名").slice(0, 16);
         const avatar = String(msg.avatar || "").slice(0, 24);
       const role = msg.role === "volunteer" ? "volunteer" : "seeker";
+      const code = String(msg.code || "").slice(0, 12);
       const tags = Array.isArray(msg.tags) ? msg.tags.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       const want = Array.isArray(msg.want) ? msg.want.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
@@ -86,9 +88,9 @@ export class Matcher {
       });
       if (bestIdx >= 0) {
         const other = this.waiting.splice(bestIdx, 1)[0];
-        this.startRoom(other, { ws, nick, role, avatar, tags });
+        this.startRoom(other, { ws, nick, role, avatar, tags, code });
       } else {
-        this.waiting.push({ ws, nick, role, avatar, tags, want, joinedAt: Date.now() });
+        this.waiting.push({ ws, nick, role, avatar, tags, want, code, joinedAt: Date.now() });
         this.send(ws, { type: "waiting", queue: this.waiting.length });
       }
     } else if (msg.type === "chat") {
@@ -118,8 +120,8 @@ export class Matcher {
     this.rooms.set(roomId, { a, b, timer });
     this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role });
     this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role });
-    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], endsAt });
-    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], endsAt });
+    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], peerCode: b.code || "", endsAt });
+    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], peerCode: a.code || "", endsAt });
   }
 
   endRoom(ws, reason) {
@@ -366,6 +368,35 @@ export class Matcher {
       String(body.code || "").slice(0, 12), String(body.peer || "").slice(0, 24),
       String(body.reason || "").slice(0, 200), Date.now());
     return this.json({ ok: true });
+  }
+
+  async rateApi(request, url) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
+    const sql = this.state.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS ratings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      vol_code TEXT, vol_nick TEXT, vol_avatar TEXT, stars INTEGER, text TEXT, created INTEGER
+    )`);
+    if (request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const stars = Math.max(1, Math.min(5, Number(body.stars) || 5));
+      if (!body.volCode) return this.json({ error: "no volunteer" }, 400);
+      sql.exec("INSERT INTO ratings (vol_code, vol_nick, vol_avatar, stars, text, created) VALUES (?, ?, ?, ?, ?, ?)",
+        String(body.volCode).slice(0, 12), String(body.volNick || "志愿者").slice(0, 16),
+        String(body.volAvatar || "").slice(0, 24), stars,
+        String(body.text || "").trim().slice(0, 200), Date.now());
+      return this.json({ ok: true });
+    }
+    const rows = [...sql.exec(`SELECT vol_code, vol_nick, vol_avatar,
+      AVG(stars) AS avg, COUNT(*) AS cnt FROM ratings GROUP BY vol_code ORDER BY avg DESC, cnt DESC LIMIT 30`)];
+    const volunteers = rows.map((r) => {
+      const comments = [...sql.exec(
+        "SELECT stars, text, created FROM ratings WHERE vol_code = ? AND text != '' ORDER BY id DESC LIMIT 5", r.vol_code
+      )].map((c) => ({ stars: c.stars, text: c.text, time: this.timeLabel(c.created) }));
+      return { code: r.vol_code, nick: r.vol_nick, avatar: r.vol_avatar,
+        avg: Math.round(r.avg * 10) / 10, count: r.cnt, comments };
+    });
+    return this.json({ volunteers });
   }
 
   async adminApi(request, url) {
