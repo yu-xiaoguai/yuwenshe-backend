@@ -15,7 +15,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers") {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile") {
       const id = env.MATCHER.idFromName("global");
       try {
         const headers = new Headers(request.headers);
@@ -49,7 +49,7 @@ export class Matcher {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
     if (url.pathname === "/report") return this.reportApi(request, url);
-    if (url.pathname === "/rate" || url.pathname === "/volunteers") return this.rateApi(request, url);
+    if (url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile") return this.rateApi(request, url);
     if (url.pathname.startsWith("/admin")) return this.adminApi(request, url);
     if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
     const pair = new WebSocketPair();
@@ -420,6 +420,19 @@ export class Matcher {
         String(body.volAvatar || "").slice(0, 24), stars,
         String(body.text || "").trim().slice(0, 200), Date.now());
       return this.json({ ok: true });
+    }
+    if (url.pathname === "/profile") {
+      const code = String(url.searchParams.get("code") || "").slice(0, 12);
+      this.ensureTables();
+      let holes = [], rating = null;
+      try { holes = [...sql.exec("SELECT text, hugs, created FROM holes WHERE code = ? ORDER BY id DESC LIMIT 10", code)]
+        .map(x => ({ text: x.text, hugs: x.hugs, time: this.timeLabel(x.created) })); } catch(e) {}
+      try { const r = [...sql.exec("SELECT AVG(stars) AS avg, COUNT(*) AS cnt FROM ratings WHERE vol_code = ?", code)][0];
+        if (r && r.cnt) rating = { avg: Math.round(r.avg * 10) / 10, count: r.cnt,
+          comments: [...sql.exec("SELECT stars, text, created FROM ratings WHERE vol_code = ? AND text != '' ORDER BY id DESC LIMIT 10", code)]
+            .map(c => ({ stars: c.stars, text: c.text, time: this.timeLabel(c.created) })) };
+      } catch(e) {}
+      return this.json({ code, holes, rating });
     }
     const rows = [...sql.exec(`SELECT vol_code, vol_nick, vol_avatar,
       AVG(stars) AS avg, COUNT(*) AS cnt FROM ratings GROUP BY vol_code ORDER BY avg DESC, cnt DESC LIMIT 30`)];
