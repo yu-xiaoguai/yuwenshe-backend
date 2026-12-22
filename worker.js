@@ -120,10 +120,10 @@ export class Matcher {
     } else if (msg.type === "leave") {
       const r = String(msg.reason || "").slice(0, 60);
       const info = this.peerOf.get(ws);
-      const peerIsVol = info && info.role === "seeker";
-      this.endRoom(ws, peerIsVol
-        ? (r ? "对方先离开啦：" + r + "。愿你今晚能睡个好觉。" : "对方先离开啦，愿你今晚能睡个好觉。")
-        : (r ? "来访者先离开啦：" + r + "。辛苦你啦，先休息一下。" : "来访者先离开啦，辛苦你啦，先休息一下。"));
+      const leaverIsSeeker = info && info.role === "seeker";
+      this.endRoom(ws, leaverIsSeeker
+        ? (r ? "来访者先离开啦：" + r + "。辛苦你啦，先休息一下。" : "来访者先离开啦，辛苦你啦，先休息一下。")
+        : (r ? "对方先离开啦：" + r + "。愿你今晚能睡个好觉。" : "对方先离开啦，愿你今晚能睡个好觉。"));
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
     } else if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
@@ -161,8 +161,8 @@ export class Matcher {
     this.waiting = this.waiting.filter((w) => w.ws !== ws);
     const info = this.peerOf.get(ws);
     this.endRoom(ws, info && info.role === "seeker"
-      ? "对方先离开啦，愿你今晚能睡个好觉。"
-      : "来访者先离开啦，辛苦你啦，先休息一下。");
+      ? "来访者先离开啦，辛苦你啦，先休息一下。"
+      : "对方先离开啦，愿你今晚能睡个好觉。");
   }
 
   corsHeaders() {
