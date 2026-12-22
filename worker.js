@@ -333,7 +333,7 @@ export class Matcher {
 
 
   async adminApi(request, url) {
-    const sql = this.ctx.storage.sql;
+    const sql = this.state.storage.sql;
     this.ensureTables();
     let body = {};
     try { body = await request.json(); } catch (e) {}
