@@ -101,7 +101,8 @@ export class Matcher {
       if (!text) return;
       this.send(info.peer, { type: "chat", text, from: info.nick, at: Date.now() });
     } else if (msg.type === "leave") {
-      this.endRoom(ws, "对方已离开本次陪伴");
+      const r = String(msg.reason || "").slice(0, 60);
+      this.endRoom(ws, r ? "对方先离开啦：" + r + "。愿你今晚能睡个好觉。" : "对方先离开啦，愿你今晚能睡个好觉。");
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
     } else if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
@@ -137,7 +138,7 @@ export class Matcher {
 
   onClose(ws) {
     this.waiting = this.waiting.filter((w) => w.ws !== ws);
-    this.endRoom(ws, "对方已离开本次陪伴");
+    this.endRoom(ws, "对方先离开啦，愿你今晚能睡个好觉。");
   }
 
   corsHeaders() {
