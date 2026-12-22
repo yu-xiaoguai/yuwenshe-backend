@@ -68,16 +68,26 @@ export class Matcher {
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "join") {
       const nick = String(msg.nick || "匿名").slice(0, 16);
-        const avatar = String(msg.avatar || "").slice(0, 4);
+        const avatar = String(msg.avatar || "").slice(0, 24);
       const role = msg.role === "volunteer" ? "volunteer" : "seeker";
+      const tags = Array.isArray(msg.tags) ? msg.tags.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
+      const want = Array.isArray(msg.want) ? msg.want.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
-      // 规则（主人定）：只能志愿者匹配用户，倾诉者之间不互配，志愿者之间不互配
-      let idx = this.waiting.findIndex((w) => w.role !== role);
-      if (idx >= 0) {
-        const other = this.waiting.splice(idx, 1)[0];
-        this.startRoom(other, { ws, nick, role, avatar });
+      // 规则（主人定）：只能志愿者匹配用户；标签相似度高者优先，无相似则先来后到
+      let bestIdx = -1, bestScore = -1;
+      this.waiting.forEach((w, i) => {
+        if (w.role === role) return;
+        const mine = new Set([...tags, ...want]);
+        const theirs = new Set([...(w.tags || []), ...(w.want || [])]);
+        let score = 0;
+        mine.forEach((t) => { if (theirs.has(t)) score++; });
+        if (score > bestScore) { bestScore = score; bestIdx = i; }
+      });
+      if (bestIdx >= 0) {
+        const other = this.waiting.splice(bestIdx, 1)[0];
+        this.startRoom(other, { ws, nick, role, avatar, tags });
       } else {
-        this.waiting.push({ ws, nick, role, avatar, joinedAt: Date.now() });
+        this.waiting.push({ ws, nick, role, avatar, tags, want, joinedAt: Date.now() });
         this.send(ws, { type: "waiting", queue: this.waiting.length });
       }
     } else if (msg.type === "chat") {
@@ -107,8 +117,8 @@ export class Matcher {
     this.rooms.set(roomId, { a, b, timer });
     this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role });
     this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role });
-    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", endsAt });
-    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", endsAt });
+    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], endsAt });
+    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], endsAt });
   }
 
   endRoom(ws, reason) {
