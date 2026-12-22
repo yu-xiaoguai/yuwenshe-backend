@@ -141,6 +141,9 @@ export class Matcher {
         ? (r ? "来访者先离开啦：" + r + "。辛苦你啦，先休息一下。" : "来访者先离开啦，辛苦你啦，先休息一下。")
         : (r ? "对方先离开啦：" + r + "。愿你今晚能睡个好觉。" : "对方先离开啦，愿你今晚能睡个好觉。"));
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
+    } else if (msg.type === "typing") {
+      const info = this.peerOf.get(ws);
+      if (info) this.send(info.peer, { type: "typing" });
     } else if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
     }
