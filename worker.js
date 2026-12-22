@@ -257,8 +257,12 @@ export class Matcher {
     }
 
     if (url.pathname === "/auth/login" && request.method === "POST") {
-      const rows = [...sql.exec("SELECT * FROM users WHERE account = ?", account)];
-      if (!rows.length) return this.json({ error: "账号不存在，请先注册" }, 404);
+      // 登录用编号（如 YW002），编号独一无二
+      const m = account.toUpperCase().match(/^YW0*(\d+)$/);
+      const rows = m
+        ? [...sql.exec("SELECT * FROM users WHERE id = ?", Number(m[1]))]
+        : [...sql.exec("SELECT * FROM users WHERE account = ?", account)];
+      if (!rows.length) return this.json({ error: "编号不存在，请先注册" }, 404);
       const u = rows[0];
       const hash = await this.hashPass(u.salt, password);
       if (hash !== u.pass_hash) return this.json({ error: "密码不对" }, 401);
