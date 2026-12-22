@@ -15,7 +15,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth")) {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin")) {
       const id = env.MATCHER.idFromName("global");
       try {
         const headers = new Headers(request.headers);
@@ -48,6 +48,7 @@ export class Matcher {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
+    if (url.pathname.startsWith("/admin")) return this.adminApi(request, url);
     if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -327,6 +328,33 @@ export class Matcher {
       return this.json({ ok: true, code: this.codeOf(u.id) });
     }
 
+    return this.json({ error: "not found" }, 404);
+  }
+
+
+  async adminApi(request, url) {
+    const sql = this.ctx.storage.sql;
+    this.ensureTables();
+    let body = {};
+    try { body = await request.json(); } catch (e) {}
+    const m = String(body.code || "").toUpperCase().match(/^YW0*(\d+)$/);
+    if (!m || Number(m[1]) > 2) return this.json({ error: "无管理员权限" }, 403);
+    const rows = [...sql.exec("SELECT * FROM users WHERE id = ?", Number(m[1]))];
+    if (!rows.length) return this.json({ error: "无管理员权限" }, 403);
+    const hash = await this.hashPass(rows[0].salt, String(body.password || ""));
+    if (hash !== rows[0].pass_hash) return this.json({ error: "管理员密码不对" }, 401);
+    if (url.pathname === "/admin/stats") {
+      const c = (q) => Number([...sql.exec(q)][0].c);
+      return this.json({ users: c("SELECT COUNT(*) AS c FROM users WHERE account NOT LIKE 'reserved%'"),
+        holes: c("SELECT COUNT(*) AS c FROM holes"), replies: c("SELECT COUNT(*) AS c FROM hole_replies"),
+        waiting: this.waiting.length });
+    }
+    const dm = url.pathname.match(/^\/admin\/hole\/(\d+)\/delete$/);
+    if (dm) {
+      sql.exec("DELETE FROM hole_replies WHERE hole_id = ?", Number(dm[1]));
+      sql.exec("DELETE FROM holes WHERE id = ?", Number(dm[1]));
+      return this.json({ ok: true });
+    }
     return this.json({ error: "not found" }, 404);
   }
 
