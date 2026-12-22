@@ -77,10 +77,27 @@ export class Matcher {
       const tags = Array.isArray(msg.tags) ? msg.tags.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       const want = Array.isArray(msg.want) ? msg.want.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
       this.waiting = this.waiting.filter((w) => w.ws !== ws);
+      try {
+        const sql = this.state.storage.sql;
+        const mm = code.match(/^YW0*(\d+)$/);
+        if (mm) {
+          try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
+          const br = [...sql.exec("SELECT banned FROM users WHERE id = ?", Number(mm[1]))][0];
+          if (br && br.banned) { this.send(ws, { type: "ended", reason: "该账号已被封禁，如有疑问请联系管理员。" }); return; }
+        }
+      } catch(e) {}
       // 规则（主人定）：只能志愿者匹配用户；标签相似度高者优先，无相似则先来后到
       let bestIdx = -1, bestScore = -1;
+      let blockedSet = new Set();
+      try {
+        const sql = this.state.storage.sql;
+        sql.exec(`CREATE TABLE IF NOT EXISTS blocks (code TEXT, peer TEXT, created INTEGER, PRIMARY KEY(code, peer))`);
+        [...sql.exec("SELECT peer FROM blocks WHERE code = ?", code)].forEach(r => blockedSet.add(r.peer));
+        [...sql.exec("SELECT code FROM blocks WHERE peer = ?", code)].forEach(r => blockedSet.add(r.code));
+      } catch(e) {}
       this.waiting.forEach((w, i) => {
         if (w.role === role) return;
+        if (w.code && blockedSet.has(w.code)) return;
         const mine = new Set([...tags, ...want]);
         const theirs = new Set([...(w.tags || []), ...(w.want || [])]);
         let score = 0;
@@ -342,6 +359,9 @@ export class Matcher {
       const u = rows[0];
       const hash = await this.hashPass(u.salt, password);
       if (hash !== u.pass_hash) return this.json({ error: "密码不对" }, 401);
+      try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
+      const bannedRow = [...sql.exec("SELECT banned FROM users WHERE id = ?", u.id)][0];
+      if (bannedRow && bannedRow.banned) return this.json({ error: "该账号已被封禁，如有疑问请联系管理员" }, 403);
       return this.json({ code: this.codeOf(u.id), nick: u.nick });
     }
 
@@ -372,10 +392,15 @@ export class Matcher {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT, peer TEXT, reason TEXT, created INTEGER
     )`);
+    try { sql.exec("ALTER TABLE reports ADD COLUMN peer_code TEXT"); } catch(e) {}
+    try { sql.exec("ALTER TABLE reports ADD COLUMN evidence TEXT"); } catch(e) {}
     const body = await request.json().catch(() => ({}));
-    sql.exec("INSERT INTO reports (code, peer, reason, created) VALUES (?, ?, ?, ?)",
+    sql.exec(`CREATE TABLE IF NOT EXISTS blocks (code TEXT, peer TEXT, created INTEGER, PRIMARY KEY(code, peer))`);
+    if (body.block && body.code && body.peerCode) sql.exec("INSERT OR IGNORE INTO blocks (code, peer, created) VALUES (?, ?, ?)", String(body.code).slice(0,12), String(body.peerCode).slice(0,12), Date.now());
+    sql.exec("INSERT INTO reports (code, peer, reason, created, peer_code, evidence) VALUES (?, ?, ?, ?, ?, ?)",
       String(body.code || "").slice(0, 12), String(body.peer || "").slice(0, 24),
-      String(body.reason || "").slice(0, 200), Date.now());
+      String(body.reason || "").slice(0, 200), Date.now(),
+      String(body.peerCode || "").slice(0, 12), String(body.evidence || "").slice(0, 4000));
     return this.json({ ok: true });
   }
 
@@ -440,9 +465,17 @@ export class Matcher {
     }
     if (url.pathname === "/admin/reports") {
       try {
-        const rows = [...sql.exec("SELECT code, peer, reason, created FROM reports ORDER BY id DESC LIMIT 50")];
-        return this.json({ reports: rows.map(r => ({ code: r.code, peer: r.peer, reason: r.reason, time: this.timeLabel(r.created) })) });
+        const rows = [...sql.exec("SELECT code, peer, reason, created, peer_code, evidence FROM reports ORDER BY id DESC LIMIT 50")];
+        return this.json({ reports: rows.map(r => ({ code: r.code, peer: r.peer, peerCode: r.peer_code || '', reason: r.reason, evidence: r.evidence || '', time: this.timeLabel(r.created) })) });
       } catch (e) { return this.json({ reports: [] }); }
+    }
+    if (url.pathname === "/admin/ban" || url.pathname === "/admin/unban") {
+      try { sql.exec("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0"); } catch(e) {}
+      const target = String(body.target || "").toUpperCase().match(/^YW0*(\d+)$/);
+      if (!target) return this.json({ error: "编号不对" }, 400);
+      if (Number(target[1]) <= 2) return this.json({ error: "创始人账号不能封" }, 400);
+      sql.exec("UPDATE users SET banned = ? WHERE id = ?", url.pathname === "/admin/ban" ? 1 : 0, Number(target[1]));
+      return this.json({ ok: true, target: body.target, banned: url.pathname === "/admin/ban" });
     }
     const dm = url.pathname.match(/^\/admin\/hole\/(\d+)\/delete$/);
     if (dm) {
