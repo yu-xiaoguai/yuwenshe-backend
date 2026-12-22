@@ -338,12 +338,24 @@ export class Matcher {
     this.ensureTables();
     let body = {};
     try { body = await request.json(); } catch (e) {}
-    const m = String(body.code || "").toUpperCase().match(/^YW0*(\d+)$/);
+    const code = String(body.code || "").toUpperCase();
+    const m = code.match(/^YW0*(\d+)$/);
     if (!m || Number(m[1]) > 2) return this.json({ error: "无管理员权限" }, 403);
+    this.adminFails = this.adminFails || new Map();
+    const failRec = this.adminFails.get(code);
+    if (failRec && failRec.count >= 5 && Date.now() - failRec.first < 10 * 60 * 1000) {
+      return this.json({ error: "尝试次数过多，请10分钟后再试" }, 429);
+    }
     const rows = [...sql.exec("SELECT * FROM users WHERE id = ?", Number(m[1]))];
     if (!rows.length) return this.json({ error: "无管理员权限" }, 403);
     const hash = await this.hashPass(rows[0].salt, String(body.password || ""));
-    if (hash !== rows[0].pass_hash) return this.json({ error: "管理员密码不对" }, 401);
+    if (hash !== rows[0].pass_hash) {
+      const rec = this.adminFails.get(code);
+      if (!rec || Date.now() - rec.first >= 10 * 60 * 1000) this.adminFails.set(code, { count: 1, first: Date.now() });
+      else rec.count++;
+      return this.json({ error: "管理员密码不对" }, 401);
+    }
+    this.adminFails.delete(code);
     if (url.pathname === "/admin/stats") {
       const c = (q) => Number([...sql.exec(q)][0].c);
       return this.json({ users: c("SELECT COUNT(*) AS c FROM users WHERE account NOT LIKE 'reserved%'"),
