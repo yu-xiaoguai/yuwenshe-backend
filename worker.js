@@ -32,8 +32,9 @@ export default {
 };
 
 export class Matcher {
-  constructor(state) {
+  constructor(state, env) {
     this.state = state;
+    this.env = env;
     this.waiting = []; // {ws, nick, role, joinedAt}
     this.rooms = new Map(); // roomId -> {a, b, timer}
     this.peerOf = new Map(); // ws -> {roomId, peer, nick, role}
