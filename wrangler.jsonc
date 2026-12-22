@@ -2,6 +2,7 @@
   "name": "yuwenshe-match",
   "main": "worker.js",
   "compatibility_date": "2026-12-22",
+  "vars": { "SMTP_USER": "1193857904@qq.com" },
   "durable_objects": {
     "bindings": [
       { "name": "MATCHER", "class_name": "Matcher" }
