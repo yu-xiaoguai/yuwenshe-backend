@@ -15,7 +15,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin")) {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report") {
       const id = env.MATCHER.idFromName("global");
       try {
         const headers = new Headers(request.headers);
@@ -48,6 +48,7 @@ export class Matcher {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/holes")) return this.holesApi(request, url);
+    if (url.pathname === "/report") return this.reportApi(request, url);
     if (url.pathname.startsWith("/admin")) return this.adminApi(request, url);
     if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
     const pair = new WebSocketPair();
@@ -351,6 +352,20 @@ export class Matcher {
   }
 
 
+  async reportApi(request, url) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
+    const sql = this.state.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT, peer TEXT, reason TEXT, created INTEGER
+    )`);
+    const body = await request.json().catch(() => ({}));
+    sql.exec("INSERT INTO reports (code, peer, reason, created) VALUES (?, ?, ?, ?)",
+      String(body.code || "").slice(0, 12), String(body.peer || "").slice(0, 24),
+      String(body.reason || "").slice(0, 200), Date.now());
+    return this.json({ ok: true });
+  }
+
   async adminApi(request, url) {
     if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
     const sql = this.state.storage.sql;
@@ -379,7 +394,13 @@ export class Matcher {
       const c = (q) => Number([...sql.exec(q)][0].c);
       return this.json({ users: c("SELECT COUNT(*) AS c FROM users WHERE account NOT LIKE 'reserved%'"),
         holes: c("SELECT COUNT(*) AS c FROM holes"), replies: c("SELECT COUNT(*) AS c FROM hole_replies"),
-        waiting: this.waiting.length });
+        waiting: this.waiting.length, reports: (() => { try { return c("SELECT COUNT(*) AS c FROM reports"); } catch(e) { return 0; } })() });
+    }
+    if (url.pathname === "/admin/reports") {
+      try {
+        const rows = [...sql.exec("SELECT code, peer, reason, created FROM reports ORDER BY id DESC LIMIT 50")];
+        return this.json({ reports: rows.map(r => ({ code: r.code, peer: r.peer, reason: r.reason, time: this.timeLabel(r.created) })) });
+      } catch (e) { return this.json({ reports: [] }); }
     }
     const dm = url.pathname.match(/^\/admin\/hole\/(\d+)\/delete$/);
     if (dm) {
