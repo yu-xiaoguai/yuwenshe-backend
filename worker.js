@@ -15,7 +15,7 @@ export default {
       const id = env.MATCHER.idFromName("global");
       return env.MATCHER.get(id).fetch(request);
     }
-    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile" || url.pathname === "/feedback") {
+    if (url.pathname.startsWith("/holes") || url.pathname.startsWith("/auth") || url.pathname.startsWith("/admin") || url.pathname === "/report" || url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile" || url.pathname === "/feedback" || url.pathname.startsWith("/volunteer")) {
       const id = env.MATCHER.idFromName("global");
       try {
         const headers = new Headers(request.headers);
@@ -43,6 +43,8 @@ export class Matcher {
     this.waiting = []; // {ws, nick, role, joinedAt}
     this.rooms = new Map(); // roomId -> {a, b, timer}
     this.peerOf = new Map(); // ws -> {roomId, peer, nick, role}
+    this.cancelCooldown = new Map(); // code -> until
+    this.volLastServed = new Map(); // code -> ts
   }
 
   async fetch(request) {
@@ -53,6 +55,7 @@ export class Matcher {
     if (url.pathname === "/rate" || url.pathname === "/volunteers" || url.pathname === "/profile") return this.rateApi(request, url);
     if (url.pathname.startsWith("/admin")) return this.adminApi(request, url);
     if (url.pathname.startsWith("/auth")) return this.authApi(request, url);
+    if (url.pathname.startsWith("/volunteer")) return this.volunteerApi(request, url);
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
@@ -66,18 +69,82 @@ export class Matcher {
     try { ws.send(JSON.stringify(obj)); } catch {}
   }
 
-  onMessage(ws, ev) {
+  ensureMatchTables() {
+    const sql = this.state.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS volunteers (code TEXT PRIMARY KEY, passed INTEGER DEFAULT 0, updated INTEGER)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS vol_daily (code TEXT, day TEXT, cnt INTEGER DEFAULT 0, PRIMARY KEY(code, day))`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS recent_pairs (a TEXT, b TEXT, created INTEGER, PRIMARY KEY(a, b))`);
+    try { sql.exec("ALTER TABLE users ADD COLUMN token_hash TEXT"); } catch(e) {}
+  }
+  normCode(c) { const m = String(c || '').toUpperCase().match(/^YW0*(\d+)$/); return m ? 'YW' + String(Number(m[1])).padStart(3, '0') : String(c || '').toUpperCase().slice(0,12); }
+  dayKey() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
+  volToday(code) {
+    try { const r = [...this.state.storage.sql.exec("SELECT cnt FROM vol_daily WHERE code = ? AND day = ?", code, this.dayKey())][0]; return r ? Number(r.cnt) : 0; } catch(e) { return 0; }
+  }
+  async issueToken(id) {
+    this.ensureMatchTables();
+    const token = crypto.randomUUID() + crypto.randomUUID();
+    const h = await this.hashPass("token", token);
+    this.state.storage.sql.exec("UPDATE users SET token_hash = ? WHERE id = ?", h, id);
+    return token;
+  }
+  async verifyToken(code, token) {
+    const m = String(code || "").toUpperCase().match(/^YW0*(\d+)$/);
+    if (!m || !token) return false;
+    try { this.ensureMatchTables(); } catch(e) { return false; }
+    let r; try { r = [...this.state.storage.sql.exec("SELECT token_hash FROM users WHERE id = ?", Number(m[1]))][0]; } catch(e) { return false; }
+    if (!r || !r.token_hash) return false;
+    return (await this.hashPass("token", String(token))) === r.token_hash;
+  }
+  async volunteerApi(request, url) {
+    if (request.method === "OPTIONS") return new Response(null, { headers: this.corsHeaders() });
+    this.ensureUsers(); this.ensureMatchTables();
+    const sql = this.state.storage.sql;
+    const body = await request.json().catch(() => ({}));
+    const code = this.normCode(body.code);
+    const m = code.match(/^YW0*(\d+)$/);
+    if (!m) return this.json({ error: "编号不对" }, 400);
+    this.authFails = this.authFails || new Map();
+    const failRec = this.authFails.get(code);
+    if (body.password && failRec && failRec.count >= 5 && Date.now() - failRec.first < 10 * 60 * 1000) return this.json({ error: "尝试次数过多，请10分钟后再试" }, 429);
+    let authed = await this.verifyToken(code, body.token);
+    if (!authed && body.password) {
+      const u = [...sql.exec("SELECT * FROM users WHERE id = ?", Number(m[1]))][0];
+      if (u && (await this.hashPass(u.salt, String(body.password))) === u.pass_hash) { authed = true; this.authFails.delete(code); }
+      else { const rec = this.authFails.get(code); if (!rec || Date.now() - rec.first >= 10*60*1000) this.authFails.set(code, {count:1, first:Date.now()}); else rec.count++; }
+    }
+    if (!authed) return this.json({ error: "请重新登录或输入密码确认身份", code: "auth" }, 401);
+    if (url.pathname === "/volunteer/pass" && request.method === "POST") {
+      const expected = ["b","a","c","b","a","c","b","a"];
+      const ans = Array.isArray(body.answers) ? body.answers.map(x => String(x).slice(0,1)) : [];
+      if (ans.length !== 8 || !expected.every((v,i) => ans[i] === v)) return this.json({ error: "考核未全部答对" }, 400);
+      sql.exec("INSERT INTO volunteers (code, passed, updated) VALUES (?, 1, ?) ON CONFLICT(code) DO UPDATE SET passed = 1, updated = excluded.updated", code, Date.now());
+      const token = body.token && await this.verifyToken(code, body.token) ? body.token : await this.issueToken(Number(m[1]));
+      return this.json({ ok: true, passed: true, today: this.volToday(code), token });
+    }
+    if (url.pathname === "/volunteer/status" && request.method === "POST") {
+      const r = [...sql.exec("SELECT passed FROM volunteers WHERE code = ?", code)][0];
+      return this.json({ passed: !!(r && r.passed) || Number(m[1]) <= 2, today: this.volToday(code), cap: 3, founder: Number(m[1]) <= 2 });
+    }
+    return this.json({ error: "not found" }, 404);
+  }
+
+  async onMessage(ws, ev) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "join") {
       const nick = String(msg.nick || "匿名").slice(0, 16);
         const avatar = String(msg.avatar || "").slice(0, 24);
       const role = msg.role === "volunteer" ? "volunteer" : "seeker";
-      const code = String(msg.code || "").slice(0, 12);
+      const code = this.normCode(msg.code);
       const reason = String(msg.reason || "").slice(0, 160);
-      const tags = Array.isArray(msg.tags) ? msg.tags.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
-      const want = Array.isArray(msg.want) ? msg.want.slice(0, 12).map((t) => String(t).slice(0, 12)) : [];
-      this.waiting = this.waiting.filter((w) => w.ws !== ws);
+      const cleanTags = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map((t) => String(t).trim().slice(0, 12)).filter(Boolean))].slice(0, 8);
+      const tags = cleanTags(msg.tags);
+      const want = cleanTags(msg.want);
+      const stateTags = cleanTags(msg.stateTags);
+      const token = String(msg.token || "").slice(0, 80);
+      this.ensureMatchTables();
+      this.waiting = this.waiting.filter((w) => w.ws !== ws && (!code || w.code !== code) && w.ws.readyState === 1);
       try {
         const sql = this.state.storage.sql;
         const mm = code.match(/^YW0*(\d+)$/);
@@ -104,37 +171,84 @@ export class Matcher {
           }
         }
       }
+      if (code && (this.cancelCooldown.get(code) || 0) > Date.now()) {
+        this.send(ws, { type: "cooldown", seconds: Math.ceil(((this.cancelCooldown.get(code) || 0) - Date.now()) / 1000) });
+        return;
+      }
+      const myId = (code.match(/^YW0*(\d+)$/) || [])[1];
+      const isFounder = myId && Number(myId) <= 2;
+      if (role === "volunteer") {
+        if (!(await this.verifyToken(code, token))) { this.send(ws, { type: "rejected", code: "auth", reason: "身份确认过期，请重新登录后再接待。" }); return; }
+        if (!isFounder) {
+          const sql = this.state.storage.sql;
+          const vr = [...sql.exec("SELECT passed FROM volunteers WHERE code = ?", code)][0];
+          if (!vr || !vr.passed) { this.send(ws, { type: "rejected", code: "vol_not_passed", reason: "还没有通过传递者考核，先完成8题考核再接待。" }); return; }
+          if (this.volToday(code) >= 3) { this.send(ws, { type: "rejected", code: "vol_daily_cap", reason: "今天已经接待3位啦，先休息，明天再来。" }); return; }
+        }
+      }
       // 规则（主人定）：只能志愿者匹配用户；标签相似度高者优先，无相似则先来后到
-      let bestIdx = -1, bestScore = -1;
-      let blockedSet = new Set();
+      let bestIdx = -1, bestScore = -Infinity, recentIdx = -1, recentScore = -Infinity;
+      let blockedSet = new Set(), recentSet = new Set();
       try {
         const sql = this.state.storage.sql;
         sql.exec(`CREATE TABLE IF NOT EXISTS blocks (code TEXT, peer TEXT, created INTEGER, PRIMARY KEY(code, peer))`);
         [...sql.exec("SELECT peer FROM blocks WHERE code = ?", code)].forEach(r => blockedSet.add(r.peer));
         [...sql.exec("SELECT code FROM blocks WHERE peer = ?", code)].forEach(r => blockedSet.add(r.code));
+        [...sql.exec("SELECT b FROM recent_pairs WHERE a = ? AND created > ?", code, Date.now() - 2 * 3600000)].forEach(r => recentSet.add(r.b));
       } catch(e) {}
+      const STATE_WORDS = new Set(["很累","想安静","委屈","睡不着","疲惫","焦虑","难过","孤单","压力大"]);
       this.waiting.forEach((w, i) => {
         if (w.role === role) return;
         if (w.code && blockedSet.has(w.code)) return;
-        const mine = new Set([...tags, ...want]);
-        const theirs = new Set([...(w.tags || []), ...(w.want || [])]);
+        const volCode = role === "volunteer" ? code : w.code;
+        const volId = (String(volCode || "").match(/^YW0*(\d+)$/) || [])[1];
+        if (volCode && !(volId && Number(volId) <= 2) && this.volToday(volCode) >= 3) return;
         let score = 0;
-        mine.forEach((t) => { if (theirs.has(t)) score++; });
-        if (score > bestScore) { bestScore = score; bestIdx = i; }
+        const myTags = new Set(tags), myWant = new Set(want), theirTags = new Set(w.tags || []), theirWant = new Set(w.want || []);
+        myWant.forEach(t => { if (theirTags.has(t)) score += 2; });
+        theirWant.forEach(t => { if (myTags.has(t)) score += 2; });
+        myTags.forEach(t => { if (theirTags.has(t)) score += STATE_WORDS.has(t) ? 2 : 1; });
+        myWant.forEach(t => { if (theirWant.has(t)) score += 0.5; });
+        [...stateTags, ...(w.stateTags || [])].forEach(t => { if (STATE_WORDS.has(t) && (theirTags.has(t) || myTags.has(t))) score += 0.5; });
+        // 等待加权：等越久越优先，上限封顶，不压过拉黑/上限
+        score += Math.min(3, Math.max(0, (Date.now() - (w.joinedAt || Date.now())) / 60000)) * 0.5;
+        // 传递者负载轮转：今日接待越多、刚接待完，越靠后
+        if (volCode && !(volId && Number(volId) <= 2)) {
+          score -= this.volToday(volCode) * 0.6;
+          if (Date.now() - (this.volLastServed.get(volCode) || 0) < 10 * 60000) score -= 0.3;
+        }
+        if (w.code && recentSet.has(w.code)) {
+          if (score > recentScore) { recentScore = score; recentIdx = i; }
+        } else if (score > bestScore) { bestScore = score; bestIdx = i; }
       });
+      if (bestIdx < 0 && recentIdx >= 0) bestIdx = recentIdx; // 软冷却：没别人时才回退配最近的人
       if (bestIdx >= 0) {
         const other = this.waiting.splice(bestIdx, 1)[0];
-        this.startRoom(other, { ws, nick, role, avatar, tags, code, reason });
+        this.startRoom(other, { ws, nick, role, avatar, tags, want, stateTags, code, reason });
       } else {
-        this.waiting.push({ ws, nick, role, avatar, tags, want, code, reason, joinedAt: Date.now() });
-        this.send(ws, { type: "waiting", queue: this.waiting.length });
+        this.waiting.push({ ws, nick, role, avatar, tags, want, stateTags, code, reason, joinedAt: Date.now() });
+        this.send(ws, { type: "waiting" });
       }
+    } else if (msg.type === "cancel") {
+      const code = this.normCode(msg.code);
+      this.waiting = this.waiting.filter((w) => w.ws !== ws);
+      if (code) this.cancelCooldown.set(code, Date.now() + 5000);
     } else if (msg.type === "chat") {
       const info = this.peerOf.get(ws);
       if (!info) return;
       const text = String(msg.text || "").slice(0, 500);
       if (!text) return;
       this.send(info.peer, { type: "chat", text, from: info.nick, at: Date.now() });
+      // 危机信号：不禁言、不落库，只温和提示当事人与传递者
+      if (/自杀|轻生|不想活|活着没意思|结束生命|自残|割腕|跳楼|上吊|伤害自己|想死/.test(text)) {
+        const now = Date.now();
+        if (!info._crisisAt || now - info._crisisAt > 60000) {
+          info._crisisAt = now;
+          this.send(ws, { type: "crisis", self: true });
+          const peerInfo = this.peerOf.get(info.peer);
+          if (peerInfo && peerInfo.role === "volunteer") this.send(info.peer, { type: "crisis", self: false });
+        }
+      }
     } else if (msg.type === "leave") {
       const r = String(msg.reason || "").slice(0, 60);
       const info = this.peerOf.get(ws);
@@ -152,6 +266,22 @@ export class Matcher {
   }
 
   startRoom(a, b) {
+    this.ensureMatchTables();
+    try {
+      const sql = this.state.storage.sql;
+      if (a.code && b.code) {
+        sql.exec("INSERT OR REPLACE INTO recent_pairs (a, b, created) VALUES (?, ?, ?)", a.code, b.code, Date.now());
+        sql.exec("INSERT OR REPLACE INTO recent_pairs (a, b, created) VALUES (?, ?, ?)", b.code, a.code, Date.now());
+      }
+      const vol = a.role === "volunteer" ? a : b.role === "volunteer" ? b : null;
+      if (vol && vol.code) {
+        const vid = (vol.code.match(/^YW0*(\d+)$/) || [])[1];
+        if (!(vid && Number(vid) <= 2)) {
+          sql.exec("INSERT INTO vol_daily (code, day, cnt) VALUES (?, ?, 1) ON CONFLICT(code, day) DO UPDATE SET cnt = cnt + 1", vol.code, this.dayKey());
+        }
+        this.volLastServed.set(vol.code, Date.now());
+      }
+    } catch(e) {}
     const roomId = crypto.randomUUID();
     const endsAt = Date.now() + SESSION_MS;
     const timer = setTimeout(() => {
@@ -162,10 +292,19 @@ export class Matcher {
       this.peerOf.delete(b.ws);
     }, SESSION_MS);
     this.rooms.set(roomId, { a, b, timer, endsAt });
-    this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role });
-    this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role });
-    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], peerCode: b.code || "", peerReason: b.reason || "", endsAt });
-    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], peerCode: a.code || "", peerReason: a.reason || "", endsAt });
+    this.peerOf.set(a.ws, { roomId, peer: b.ws, nick: a.nick, role: a.role, code: a.code });
+    this.peerOf.set(b.ws, { roomId, peer: a.ws, nick: b.nick, role: b.role, code: b.code });
+    this.send(a.ws, { type: "matched", peerNick: b.nick, peerRole: b.role, peerAvatar: b.avatar || "", peerTags: b.tags || [], peerCode: b.code || "", peerReason: b.reason || "", peerStateTags: b.stateTags || [], openingHint: this.openingHint(b), endsAt });
+    this.send(b.ws, { type: "matched", peerNick: a.nick, peerRole: a.role, peerAvatar: a.avatar || "", peerTags: a.tags || [], peerCode: a.code || "", peerReason: a.reason || "", peerStateTags: a.stateTags || [], openingHint: this.openingHint(a), endsAt });
+  }
+
+  openingHint(peer) {
+    const r = String((peer && peer.reason) || "") + " " + ((peer && peer.stateTags) || []).join(" ");
+    if (/睡不着|失眠/.test(r)) return "睡不着的夜晚很难熬，我陪你慢慢待一会儿。";
+    if (/委屈|哭/.test(r)) return "听起来今天受委屈了，想从哪里开始说都可以。";
+    if (/想安静|安静/.test(r)) return "不用急着说很多，我先安静陪你一会儿。";
+    if (/很累|疲惫|累/.test(r)) return "今天辛苦了，先歇一口气，慢慢说。";
+    return "你好，我在呢。今晚想聊点什么，慢慢说。";
   }
 
   endRoom(ws, reason) {
@@ -374,7 +513,7 @@ export class Matcher {
         const hash = await this.hashPass(salt, password);
         sql.exec("UPDATE users SET account = ?, nick = ?, salt = ?, pass_hash = ? WHERE id = 1",
           account, nick, salt, hash);
-        return this.json({ code: "YW001", nick });
+        return this.json({ code: "YW001", nick, token: await this.issueToken(1) });
       }
       const salt = crypto.randomUUID();
       const hash = await this.hashPass(salt, password);
@@ -382,7 +521,7 @@ export class Matcher {
         account, nick, salt, hash, Date.now());
       const row = [...sql.exec("SELECT last_insert_rowid() AS id")][0];
       const id = Number(row.id);
-      return this.json({ code: this.codeOf(id), nick });
+      return this.json({ code: this.codeOf(id), nick, token: await this.issueToken(id) });
     }
 
     if (url.pathname === "/auth/login" && request.method === "POST") {
@@ -399,7 +538,21 @@ export class Matcher {
       try { sql.exec("ALTER TABLE users ADD COLUMN banned_until INTEGER DEFAULT 0"); } catch(e) {}
       const bannedRow = [...sql.exec("SELECT banned, banned_until FROM users WHERE id = ?", u.id)][0];
       if (bannedRow && bannedRow.banned && (!bannedRow.banned_until || bannedRow.banned_until > Date.now())) return this.json({ error: "该账号已被封禁，如有疑问请联系管理员" }, 403);
-      return this.json({ code: this.codeOf(u.id), nick: u.nick });
+      return this.json({ code: this.codeOf(u.id), nick: u.nick, token: await this.issueToken(u.id) });
+    }
+
+    if (url.pathname === "/auth/token" && request.method === "POST") {
+      const m = String(body.code || "").toUpperCase().match(/^YW0*(\d+)$/);
+      if (!m) return this.json({ error: "编号不对" }, 400);
+      const rows = [...sql.exec("SELECT * FROM users WHERE id = ?", Number(m[1]))];
+      if (!rows.length) return this.json({ error: "编号不存在" }, 404);
+      this.authFails = this.authFails || new Map();
+      const tk = this.codeOf(rows[0].id); const fr = this.authFails.get(tk);
+      if (fr && fr.count >= 5 && Date.now() - fr.first < 10 * 60 * 1000) return this.json({ error: "尝试次数过多，请10分钟后再试" }, 429);
+      const hash = await this.hashPass(rows[0].salt, String(body.password || ""));
+      if (hash !== rows[0].pass_hash) { const rec = this.authFails.get(tk); if (!rec || Date.now() - rec.first >= 10*60*1000) this.authFails.set(tk, {count:1, first:Date.now()}); else rec.count++; return this.json({ error: "密码不对" }, 401); }
+      this.authFails.delete(tk);
+      return this.json({ code: tk, token: await this.issueToken(rows[0].id) });
     }
 
     if (url.pathname === "/auth/change-password" && request.method === "POST") {
@@ -414,7 +567,8 @@ export class Matcher {
       if (newPassword.length < 6) return this.json({ error: "新密码至少6位" }, 400);
       const salt = crypto.randomUUID();
       const hash = await this.hashPass(salt, newPassword);
-      sql.exec("UPDATE users SET salt = ?, pass_hash = ? WHERE id = ?", salt, hash, u.id);
+      try { sql.exec("ALTER TABLE users ADD COLUMN token_hash TEXT"); } catch(e) {}
+      sql.exec("UPDATE users SET salt = ?, pass_hash = ?, token_hash = NULL WHERE id = ?", salt, hash, u.id);
       return this.json({ ok: true, code: this.codeOf(u.id) });
     }
 
@@ -433,11 +587,11 @@ export class Matcher {
     try { sql.exec("ALTER TABLE reports ADD COLUMN evidence TEXT"); } catch(e) {}
     const body = await request.json().catch(() => ({}));
     sql.exec(`CREATE TABLE IF NOT EXISTS blocks (code TEXT, peer TEXT, created INTEGER, PRIMARY KEY(code, peer))`);
-    if (body.block && body.code && body.peerCode) sql.exec("INSERT OR IGNORE INTO blocks (code, peer, created) VALUES (?, ?, ?)", String(body.code).slice(0,12), String(body.peerCode).slice(0,12), Date.now());
+    if (body.block && body.code && body.peerCode) sql.exec("INSERT OR IGNORE INTO blocks (code, peer, created) VALUES (?, ?, ?)", this.normCode(body.code), this.normCode(body.peerCode), Date.now());
     sql.exec("INSERT INTO reports (code, peer, reason, created, peer_code, evidence) VALUES (?, ?, ?, ?, ?, ?)",
-      String(body.code || "").slice(0, 12), String(body.peer || "").slice(0, 24),
+      this.normCode(body.code), String(body.peer || "").slice(0, 24),
       String(body.reason || "").slice(0, 200), Date.now(),
-      String(body.peerCode || "").slice(0, 12), String(body.evidence || "").slice(0, 4000));
+      this.normCode(body.peerCode), String(body.evidence || "").slice(0, 4000));
     return this.json({ ok: true });
   }
 
