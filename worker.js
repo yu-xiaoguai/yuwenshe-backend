@@ -451,11 +451,20 @@ export class Matcher {
     if (request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       const stars = Math.max(1, Math.min(5, Number(body.stars) || 5));
-      if (!body.volCode) return this.json({ error: "no volunteer" }, 400);
-      sql.exec("INSERT INTO ratings (vol_code, vol_nick, vol_avatar, stars, text, created) VALUES (?, ?, ?, ?, ?, ?)",
-        String(body.volCode).slice(0, 12), String(body.volNick || "志愿者").slice(0, 16),
+      const volCode = String(body.volCode || "").toUpperCase().slice(0, 12);
+      const raterCode = String(body.raterCode || "").toUpperCase().slice(0, 12);
+      if (!/^YW\d+$/.test(volCode)) return this.json({ error: "no volunteer" }, 400);
+      if (!/^YW\d+$/.test(raterCode) || raterCode === volCode) return this.json({ error: "评价者编号不对" }, 400);
+      try { sql.exec("ALTER TABLE ratings ADD COLUMN rater_code TEXT"); } catch(e) {}
+      const now = Date.now();
+      const dup = [...sql.exec("SELECT COUNT(*) AS c FROM ratings WHERE rater_code = ? AND vol_code = ? AND created > ?", raterCode, volCode, now - 10 * 60000)][0];
+      if (dup && dup.c > 0) return this.json({ error: "刚评价过，稍后再来" }, 429);
+      const daily = [...sql.exec("SELECT COUNT(*) AS c FROM ratings WHERE rater_code = ? AND created > ?", raterCode, now - 86400000)][0];
+      if (daily && daily.c >= 10) return this.json({ error: "今天评价次数已达上限" }, 429);
+      sql.exec("INSERT INTO ratings (vol_code, vol_nick, vol_avatar, stars, text, created, rater_code) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        volCode, String(body.volNick || "志愿者").slice(0, 16),
         String(body.volAvatar || "").slice(0, 24), stars,
-        String(body.text || "").trim().slice(0, 200), Date.now());
+        String(body.text || "").trim().slice(0, 200), now, raterCode);
       return this.json({ ok: true });
     }
     if (url.pathname === "/profile") {
@@ -523,6 +532,13 @@ export class Matcher {
       sql.exec(`CREATE TABLE IF NOT EXISTS blocks (code TEXT, peer TEXT, created INTEGER, PRIMARY KEY(code, peer))`);
       sql.exec("DELETE FROM blocks WHERE (code = ? AND peer = ?) OR (code = ? AND peer = ?)", String(body.a||""), String(body.b||""), String(body.b||""), String(body.a||""));
       return this.json({ ok: true });
+    }
+    if (url.pathname === "/admin/feedback") {
+      try {
+        sql.exec(`CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, nick TEXT, text TEXT, created INTEGER)`);
+        const rows = [...sql.exec("SELECT code, nick, text, created FROM feedback ORDER BY id DESC LIMIT 50")];
+        return this.json({ feedback: rows.map(r => ({ code: r.code || '', nick: r.nick || '', text: r.text || '', time: this.timeLabel(r.created) })) });
+      } catch (e) { return this.json({ feedback: [] }); }
     }
     if (url.pathname === "/admin/reports") {
       try {
