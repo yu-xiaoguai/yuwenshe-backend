@@ -77,6 +77,20 @@ export class Matcher {
     try { sql.exec("ALTER TABLE users ADD COLUMN token_hash TEXT"); } catch(e) {}
   }
   normCode(c) { const m = String(c || '').toUpperCase().match(/^YW0*(\d+)$/); return m ? 'YW' + String(Number(m[1])).padStart(3, '0') : String(c || '').toUpperCase().slice(0,12); }
+  avatarUserId(code) { const c = String(code || '').toUpperCase(); if (c === 'YW7165') return 2; const m = c.match(/^YW0*(\d+)$/); return m ? Number(m[1]) : 0; }
+  ensureAvatarCol() { try { this.state.storage.sql.exec("ALTER TABLE users ADD COLUMN avatar TEXT"); } catch(e) {} }
+  currentAvatarMap() {
+    const map = {};
+    try { this.ensureUsers(); this.ensureAvatarCol();
+      for (const r of this.state.storage.sql.exec("SELECT id, avatar FROM users WHERE avatar IS NOT NULL AND avatar != ''")) map['YW' + String(r.id).padStart(3, '0')] = r.avatar;
+    } catch(e) {}
+    return map;
+  }
+  avatarFor(code, fallback, map) {
+    const id = this.avatarUserId(code);
+    const cur = id ? (map || this.currentAvatarMap())['YW' + String(id).padStart(3, '0')] : '';
+    return cur || fallback || '';
+  }
   dayKey() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
   volToday(code) {
     try { const r = [...this.state.storage.sql.exec("SELECT cnt FROM vol_daily WHERE code = ? AND day = ?", code, this.dayKey())][0]; return r ? Number(r.cnt) : 0; } catch(e) { return 0; }
@@ -395,11 +409,12 @@ export class Matcher {
 
     if (request.method === "GET" && parts.length === 1) {
       const rows = [...sql.exec("SELECT * FROM holes ORDER BY id DESC LIMIT 100")];
+      const avMap = this.currentAvatarMap();
       const holes = rows.map((r) => {
         const replies = [...sql.exec(
           "SELECT author, text, created, code, avatar, vol FROM hole_replies WHERE hole_id = ? ORDER BY id ASC LIMIT 50", r.id
-        )].map((x) => ({ author: x.author, text: x.text, time: this.timeLabel(x.created) }));
-        return { id: r.id, code: r.code, nick: r.nick || "", avatar: r.avatar || "", vol: r.vol || 0, tag: r.tag, text: r.text, hugs: r.hugs, time: this.timeLabel(r.created), replies };
+        )].map((x) => ({ author: x.author, text: x.text, time: this.timeLabel(x.created), code: x.code || "", avatar: this.avatarFor(x.code, x.avatar, avMap), vol: x.vol || 0 }));
+        return { id: r.id, code: r.code, nick: r.nick || "", avatar: this.avatarFor(r.code, r.avatar, avMap), vol: r.vol || 0, tag: r.tag, text: r.text, hugs: r.hugs, time: this.timeLabel(r.created), replies };
       });
       return this.json({ holes });
     }
@@ -538,7 +553,7 @@ export class Matcher {
       try { sql.exec("ALTER TABLE users ADD COLUMN banned_until INTEGER DEFAULT 0"); } catch(e) {}
       const bannedRow = [...sql.exec("SELECT banned, banned_until FROM users WHERE id = ?", u.id)][0];
       if (bannedRow && bannedRow.banned && (!bannedRow.banned_until || bannedRow.banned_until > Date.now())) return this.json({ error: "该账号已被封禁，如有疑问请联系管理员" }, 403);
-      return this.json({ code: this.codeOf(u.id), nick: u.nick, token: await this.issueToken(u.id) });
+      this.ensureAvatarCol(); const avRow = [...sql.exec("SELECT avatar FROM users WHERE id = ?", u.id)][0]; return this.json({ code: this.codeOf(u.id), nick: u.nick, avatar: (avRow && avRow.avatar) || "", token: await this.issueToken(u.id) });
     }
 
     if (url.pathname === "/auth/token" && request.method === "POST") {
@@ -553,6 +568,18 @@ export class Matcher {
       if (hash !== rows[0].pass_hash) { const rec = this.authFails.get(tk); if (!rec || Date.now() - rec.first >= 10*60*1000) this.authFails.set(tk, {count:1, first:Date.now()}); else rec.count++; return this.json({ error: "密码不对" }, 401); }
       this.authFails.delete(tk);
       return this.json({ code: tk, token: await this.issueToken(rows[0].id) });
+    }
+
+    if (url.pathname === "/auth/avatar" && request.method === "POST") {
+      const code = this.normCode(body.code);
+      if (!(await this.verifyToken(code, body.token))) return this.json({ error: "身份确认过期，请重新登录", code: "auth" }, 401);
+      const avatar = String(body.avatar || "").trim();
+      const okImg = /^[a-z][a-z-]{0,23}$/.test(avatar);
+      const okEmoji = avatar.length > 0 && avatar.length <= 4 && !/[<>&"'/\\]/.test(avatar);
+      if (!okImg && !okEmoji) return this.json({ error: "头像不对" }, 400);
+      this.ensureAvatarCol();
+      sql.exec("UPDATE users SET avatar = ? WHERE id = ?", avatar, this.avatarUserId(code));
+      return this.json({ ok: true, avatar });
     }
 
     if (url.pathname === "/auth/change-password" && request.method === "POST") {
@@ -633,15 +660,16 @@ export class Matcher {
           comments: [...sql.exec("SELECT stars, text, created FROM ratings WHERE vol_code = ? AND text != '' ORDER BY id DESC LIMIT 10", code)]
             .map(c => ({ stars: c.stars, text: c.text, time: this.timeLabel(c.created) })) };
       } catch(e) {}
-      return this.json({ code, holes, rating });
+      return this.json({ code, avatar: this.avatarFor(code, ""), holes, rating });
     }
+    const avMap = this.currentAvatarMap();
     const rows = [...sql.exec(`SELECT vol_code, vol_nick, vol_avatar,
       AVG(stars) AS avg, COUNT(*) AS cnt FROM ratings GROUP BY vol_code ORDER BY avg DESC, cnt DESC LIMIT 30`)];
     const volunteers = rows.map((r) => {
       const comments = [...sql.exec(
         "SELECT stars, text, created FROM ratings WHERE vol_code = ? AND text != '' ORDER BY id DESC LIMIT 5", r.vol_code
       )].map((c) => ({ stars: c.stars, text: c.text, time: this.timeLabel(c.created) }));
-      return { code: r.vol_code, nick: r.vol_nick, avatar: r.vol_avatar,
+      return { code: r.vol_code, nick: r.vol_nick, avatar: this.avatarFor(r.vol_code, r.vol_avatar, avMap),
         avg: Math.round(r.avg * 10) / 10, count: r.cnt, comments };
     });
     return this.json({ volunteers });
